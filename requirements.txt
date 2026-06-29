@@ -1,0 +1,9 @@
+pyautogui
+pywinauto
+opencv-python
+numpy
+mss
+Pillow
+PyYAML
+keyboard
+rich

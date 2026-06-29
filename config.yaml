@@ -1,0 +1,52 @@
+app:
+  dry_run: false
+  max_likes: 200
+  max_scroll_pages: 100
+  random_delay_min: 0.6
+  random_delay_max: 1.1
+  after_click_delay: 0.25
+  scroll_mode: wheel
+  page_down_presses: 1
+  scroll_amount: -900
+  stop_hotkey: esc
+
+window:
+  process_names:
+    - WeChat.exe
+    - WeChatAppEx.exe
+    - Weixin.exe
+  class_keywords:
+    - WeChat
+    - Weixin
+  required_title_keywords:
+    - 朋友圈
+  preferred_title_keywords:
+    - 朋友圈
+  title_keywords:
+    - 朋友圈
+    - 微信
+    - WeChat
+  allow_title_fallback: false
+  activate_timeout: 5
+
+vision:
+  threshold_more: 0.82
+  threshold_like: 0.82
+  threshold_cancel_like: 0.82
+  right_area_ratio: 0.35
+  popup_search_radius: 260
+  fingerprint_distance: 40
+  template_scales:
+    - 0.5
+    - 0.75
+    - 1.0
+    - 1.25
+
+templates:
+  more_button: assets/templates/more_button.png
+  like_button: assets/templates/like_button.png
+  cancel_like_button: assets/templates/cancel_like_button.png
+
+log:
+  level: INFO
+  file: logs/app.log
