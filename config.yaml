@@ -1,10 +1,11 @@
 app:
   dry_run: false
-  max_likes: 200
-  max_scroll_pages: 100
+  max_likes: 10000
+  max_scroll_pages: 20000
   random_delay_min: 0.6
   random_delay_max: 1.1
   after_click_delay: 0.25
+  action_retry_limit: 3
   scroll_mode: wheel
   page_down_presses: 1
   scroll_amount: -900
@@ -35,7 +36,10 @@ vision:
   threshold_cancel_like: 0.82
   right_area_ratio: 0.35
   popup_search_radius: 260
-  fingerprint_distance: 40
+  # 指纹仅用于识别相邻滚动页中仍可见的重叠朋友圈，不再与全历史比较。
+  # 24 是允许静态截图出现少量像素差异的严格阈值。
+  fingerprint_distance: 24
+  fingerprint_page_lookback: 2
   template_scales:
     - 0.5
     - 0.75

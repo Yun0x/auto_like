@@ -14,6 +14,13 @@ class ProcessedButton:
     fingerprint: str | None = None
 
 
+@dataclass(frozen=True)
+class ProcessedMatch:
+    record: ProcessedButton
+    reason: str
+    fingerprint_distance: int | None = None
+
+
 @dataclass
 class AppState:
     like_count: int = 0
@@ -29,16 +36,55 @@ class AppState:
         point: tuple[int, int],
         distance: int = 24,
         fingerprint: str | None = None,
-        fingerprint_distance: int = 40,
+        fingerprint_distance: int = 24,
+        fingerprint_page_lookback: int = 2,
     ) -> bool:
+        return self.find_processed(
+            point=point,
+            distance=distance,
+            fingerprint=fingerprint,
+            fingerprint_distance=fingerprint_distance,
+            fingerprint_page_lookback=fingerprint_page_lookback,
+        ) is not None
+
+    def find_processed(
+        self,
+        point: tuple[int, int],
+        distance: int = 24,
+        fingerprint: str | None = None,
+        fingerprint_distance: int = 24,
+        fingerprint_page_lookback: int = 2,
+    ) -> ProcessedMatch | None:
         x, y = point
-        for record in self.processed_buttons:
-            if fingerprint and record.fingerprint:
-                if self._hamming_distance(fingerprint, record.fingerprint) <= fingerprint_distance:
-                    return True
-            if record.page == self.scroll_count and math.hypot(record.x - x, record.y - y) <= distance:
-                return True
-        return False
+
+        # 当前屏幕不会发生滚动，坐标足以标识已经处理过的按钮。这里不比较
+        # 指纹，避免同一屏中版式相似的两条朋友圈被误判成同一条。
+        for record in reversed(self.processed_buttons):
+            if record.page != self.scroll_count:
+                continue
+            if math.hypot(record.x - x, record.y - y) <= distance:
+                return ProcessedMatch(record=record, reason="same_page_position")
+
+        # 指纹只用于识别滚动后仍留在屏幕中的重叠条目。旧实现会把整个运行
+        # 期间的所有指纹永久参与比较，历史越长，相似版式误碰撞的概率越高。
+        lookback = max(0, int(fingerprint_page_lookback))
+        if not fingerprint or lookback == 0:
+            return None
+
+        oldest_page = max(0, self.scroll_count - lookback)
+        for record in reversed(self.processed_buttons):
+            if record.page >= self.scroll_count or record.page < oldest_page:
+                continue
+            if not record.fingerprint:
+                continue
+            hamming_distance = self._hamming_distance(fingerprint, record.fingerprint)
+            if hamming_distance <= fingerprint_distance:
+                return ProcessedMatch(
+                    record=record,
+                    reason="recent_page_fingerprint",
+                    fingerprint_distance=hamming_distance,
+                )
+        return None
 
     def mark_processed(self, point: tuple[int, int], fingerprint: str | None = None) -> None:
         x, y = point
@@ -64,8 +110,17 @@ class AppState:
     def mark_no_action(self) -> None:
         self.no_action_count += 1
 
-    def mark_scroll(self) -> None:
+    def mark_scroll(self, fingerprint_page_lookback: int = 2) -> None:
         self.scroll_count += 1
+        self.prune_processed(fingerprint_page_lookback)
+
+    def prune_processed(self, fingerprint_page_lookback: int = 2) -> None:
+        """只保留去除相邻滚动页重叠所需的短期记录。"""
+        lookback = max(0, int(fingerprint_page_lookback))
+        oldest_page = max(0, self.scroll_count - lookback)
+        self.processed_buttons = [
+            record for record in self.processed_buttons if record.page >= oldest_page
+        ]
 
     def summary(self) -> str:
         return (

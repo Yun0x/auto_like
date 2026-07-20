@@ -47,12 +47,25 @@ class Controller:
         self.pyautogui.click(target_x, target_y)
         self.logger.info("已点击 %s：(%s, %s)", label, target_x, target_y)
 
-    def scroll(self, amount: int | None = None) -> None:
+    def scroll(
+        self,
+        amount: int | None = None,
+        position: tuple[int, int] | None = None,
+    ) -> None:
         amount = self.scroll_amount if amount is None else amount
         if self.dry_run:
-            self.logger.info("[dry_run] 将滚动：mode=%s amount=%s", self.scroll_mode, amount)
+            self.logger.info(
+                "[dry_run] 将滚动：mode=%s amount=%s position=%s",
+                self.scroll_mode,
+                amount,
+                position,
+            )
             return
 
+        # pyautogui 的滚轮事件发送给鼠标所在窗口。操作完弹层后鼠标可能停在
+        # 窗口边缘或空白区，先移回朋友圈内容区可避免滚动偶发失效。
+        if position is not None:
+            self.pyautogui.moveTo(*position, duration=random.uniform(0.08, 0.18))
         self.wait_random()
         if self.scroll_mode in {"pagedown", "page_down", "page"}:
             presses = max(1, self.page_down_presses)

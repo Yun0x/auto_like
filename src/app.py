@@ -24,7 +24,16 @@ class WeChatMomentsAutoLikeApp:
         self.vision_config = config.get("vision", {})
         self.template_config = config.get("templates", {})
         self.template_scales = self.vision_config.get("template_scales", [0.5, 0.75, 1.0, 1.25])
-        self.fingerprint_distance = int(self.vision_config.get("fingerprint_distance", 40))
+        self.fingerprint_distance = max(
+            0,
+            int(self.vision_config.get("fingerprint_distance", 24)),
+        )
+        self.fingerprint_page_lookback = max(
+            0,
+            int(self.vision_config.get("fingerprint_page_lookback", 2)),
+        )
+        self.action_retry_limit = max(1, int(self.app_config.get("action_retry_limit", 3)))
+        self._action_attempts: dict[tuple[int, str], int] = {}
 
         self.window_manager = WeChatWindowManager(config.get("window", {}), logger)
         self.screenshotter = Screenshotter(logger=logger, logs_dir=project_root / "logs")
@@ -38,10 +47,13 @@ class WeChatMomentsAutoLikeApp:
         dry_run = bool(self.app_config.get("dry_run", True))
 
         self.logger.info(
-            "程序启动：dry_run=%s，max_likes=%s，max_scroll_pages=%s，ESC 可停止。",
+            "程序启动：dry_run=%s，max_likes=%s，max_scroll_pages=%s，"
+            "fingerprint_page_lookback=%s，action_retry_limit=%s，ESC 可停止。",
             dry_run,
             max_likes,
             max_scroll_pages,
+            self.fingerprint_page_lookback,
+            self.action_retry_limit,
         )
         if dry_run:
             self.logger.warning("当前为 dry_run 模式：只识别当前可见区域，不点击、不滚动。")
@@ -67,13 +79,23 @@ class WeChatMomentsAutoLikeApp:
                 new_buttons: list[tuple[Match, str]] = []
                 for match in more_buttons:
                     fingerprint = self._make_moment_fingerprint(array, match)
-                    if self.state.has_processed(
+                    processed_match = self.state.find_processed(
                         match.center,
                         fingerprint=fingerprint,
                         fingerprint_distance=self.fingerprint_distance,
-                    ):
+                        fingerprint_page_lookback=self.fingerprint_page_lookback,
+                    )
+                    if processed_match is not None:
                         self.state.mark_duplicate()
-                        self.logger.info("跳过已处理的重叠朋友圈：窗口坐标=%s", match.center)
+                        self.logger.info(
+                            "跳过已处理的重叠朋友圈：窗口坐标=%s，原因=%s，"
+                            "命中页=%s，当前页=%s，指纹距离=%s",
+                            match.center,
+                            processed_match.reason,
+                            processed_match.record.page + 1,
+                            self.state.scroll_count + 1,
+                            processed_match.fingerprint_distance,
+                        )
                         continue
                     new_buttons.append((match, fingerprint))
 
@@ -94,8 +116,29 @@ class WeChatMomentsAutoLikeApp:
                 if new_buttons:
                     match, fingerprint = new_buttons[0]
                     center = match.center
-                    self.state.mark_processed(center, fingerprint=fingerprint)
-                    self._handle_one_moment(match, rect, window.handle)
+                    handled = self._handle_one_moment(match, rect, window.handle)
+                    retry_key = self._action_retry_key(center, fingerprint)
+                    if handled:
+                        self.state.mark_processed(center, fingerprint=fingerprint)
+                        self._action_attempts.pop(retry_key, None)
+                    else:
+                        attempts = self._action_attempts.get(retry_key, 0) + 1
+                        self._action_attempts[retry_key] = attempts
+                        if attempts >= self.action_retry_limit:
+                            self.state.mark_processed(center, fingerprint=fingerprint)
+                            self.logger.error(
+                                "朋友圈动作连续失败 %s 次，已保存调试截图并暂时跳过，"
+                                "避免程序卡死：窗口坐标=%s",
+                                attempts,
+                                center,
+                            )
+                        else:
+                            self.logger.warning(
+                                "朋友圈动作未确认成功，将重试（%s/%s）：窗口坐标=%s",
+                                attempts,
+                                self.action_retry_limit,
+                                center,
+                            )
                     self.controller.wait_random()
                     continue
 
@@ -109,8 +152,8 @@ class WeChatMomentsAutoLikeApp:
                     self.logger.info("已达到最大滚动页数限制：%s", max_scroll_pages)
                     break
 
-                self.controller.scroll()
-                self.state.mark_scroll()
+                self.controller.scroll(position=self._scroll_position(rect))
+                self.state.mark_scroll(self.fingerprint_page_lookback)
                 self.controller.wait_random()
         finally:
             self.logger.info("程序退出汇总：%s", self.state.summary())
@@ -126,7 +169,12 @@ class WeChatMomentsAutoLikeApp:
         self.logger.info("请从该截图中裁剪 more_button.png、like_button.png、cancel_like_button.png。")
         self.logger.info("裁剪后的模板请放入：%s", self.project_root / "assets" / "templates")
 
-    def _handle_one_moment(self, more_match: Match, rect: WindowRect, window_handle: int) -> None:
+    def _handle_one_moment(
+        self,
+        more_match: Match,
+        rect: WindowRect,
+        window_handle: int,
+    ) -> bool:
         more_center = more_match.center
         more_screen = self._to_screen(more_center, rect)
         self.logger.info(
@@ -162,7 +210,7 @@ class WeChatMomentsAutoLikeApp:
             )
             self._close_popup(rect_after_click)
             self.controller.wait_after_click()
-            return
+            return True
 
         if like_match is not None:
             like_screen = self._to_screen(like_match.center, rect_after_click)
@@ -175,13 +223,14 @@ class WeChatMomentsAutoLikeApp:
                 like_match.center,
                 like_match.score,
             )
-            return
+            return True
 
         self.state.mark_no_action()
         self.logger.warning("点击更多后未识别到赞或取消点赞，已跳过并关闭弹层。")
         self.screenshotter.save_debug_image(menu_image, prefix="menu_no_action")
         self._close_popup(rect_after_click)
         self.controller.wait_after_click()
+        return False
 
     def _close_popup(self, rect: WindowRect) -> None:
         # 点一下窗口左上方空白区域关闭菜单，避免程序自己的 ESC 被识别成停止热键。
@@ -201,18 +250,47 @@ class WeChatMomentsAutoLikeApp:
         height, width = image.shape[:2]
         center_x, center_y = match.center
         left = max(0, center_x - 460)
-        right = min(width, center_x + 24)
-        top = max(0, center_y - 170)
-        bottom = min(height, center_y + 70)
+        # 只取“更多”按钮左侧及上方的稳定内容，排除点赞后可能变化的互动区
+        # 和按钮本身，使相邻滚动页中的同一条朋友圈仍能稳定匹配。
+        right = min(width, center_x - 24)
+        top = max(0, center_y - 180)
+        bottom = min(height, center_y + 12)
         crop = image[top:bottom, left:right]
         if crop.size == 0:
             return ""
 
         gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY) if crop.ndim == 3 else crop
-        resized = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA)
-        mean_value = float(resized.mean())
-        bits = resized > mean_value
-        return "".join("1" if value else "0" for value in bits.flatten())
+        # 同时记录横向/纵向边缘和明暗分布。相比单一平均哈希，这对文字、
+        # 头像和图片的区分度更高，而同一静态内容在滚动后仍保持一致。
+        edge_image = cv2.resize(gray, (65, 65), interpolation=cv2.INTER_AREA)
+        horizontal_bits = edge_image[:, 1:] > edge_image[:, :-1]
+        vertical_bits = edge_image[1:, :] > edge_image[:-1, :]
+
+        tone_image = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA)
+        mean_value = float(tone_image.mean())
+        tone_bits = tone_image > mean_value
+
+        bits = np.concatenate(
+            (
+                horizontal_bits.flatten(),
+                vertical_bits.flatten(),
+                tone_bits.flatten(),
+            )
+        )
+        # 加载占位、纯色块等低信息区域没有可靠身份特征。返回空指纹后仍会
+        # 正常尝试点赞，只是不做跨页去重，从而优先避免漏掉真实朋友圈。
+        if int(np.count_nonzero(bits)) < 32:
+            return ""
+        return "".join("1" if value else "0" for value in bits)
+
+    def _action_retry_key(self, point: tuple[int, int], fingerprint: str) -> tuple[int, str]:
+        x, y = point
+        identity = fingerprint or f"{x // 12}:{y // 12}"
+        return self.state.scroll_count, identity
+
+    @staticmethod
+    def _scroll_position(rect: WindowRect) -> tuple[int, int]:
+        return rect.left + int(rect.width * 0.75), rect.top + rect.height // 2
 
     def _find_popup_action(
         self,
